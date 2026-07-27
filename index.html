@@ -35,7 +35,7 @@
     transform-origin: 0 0;
   }
 
-  #svg-layer, #groups-layer, #nodes-layer {
+  #svg-layer {
     position: absolute;
     top: 0;
     left: 0;
@@ -43,6 +43,27 @@
     height: 100%;
     pointer-events: none;
     overflow: visible;
+    z-index: 0;
+  }
+  
+  #groups-layer {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    z-index: 1; /* Creates stacking context for groups */
+  }
+  
+  #nodes-layer {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    z-index: 2; /* Ensures nodes are strictly on top of groups */
   }
 
   .node {
@@ -60,13 +81,15 @@
     box-shadow: 0 4px 20px rgba(0, 0, 0, 0.3), inset 0 1px 1px rgba(255, 255, 255, 0.5);
     white-space: pre-wrap;
     word-wrap: break-word;
-    transform: translate(-50%, -50%);
     transition: box-shadow 0.2s ease, transform 0.1s ease;
+    resize: both;
+    overflow: hidden;
+    box-sizing: border-box;
   }
 
   .node:active {
     cursor: grabbing;
-    transform: translate(-50%, -50%) scale(0.98);
+    transform: scale(0.98);
   }
 
   .node.selected {
@@ -76,7 +99,6 @@
   .node:focus {
     box-shadow: 0 0 0 4px rgba(255, 255, 255, 0.2), 0 4px 20px rgba(0, 0, 0, 0.3);
     cursor: text;
-    transform: translate(-50%, -50%);
     user-select: text;
     -webkit-user-select: text;
   }
@@ -90,6 +112,8 @@
     cursor: grab;
     box-sizing: border-box;
     transition: background-color 0.2s ease, border-color 0.2s ease;
+    resize: both;
+    overflow: hidden;
   }
 
   .group-box:hover {
@@ -161,7 +185,8 @@
   <b>Double click</b> to add text<br>
   <b>Right click + drag</b> to connect<br>
   <b>Drag on background</b> to group<br>
-  <b>Space + drag / Mid-click</b> to pan
+  <b>Space + drag / Mid-click</b> to pan<br>
+  <b>Delete / Backspace</b> to delete
 </div>
 
 <script>
@@ -236,6 +261,7 @@
   function deleteNode(id) {
     if (!nodes[id]) return;
     if (selectedElementId === id) clearSelection();
+    resizeObserver.unobserve(nodes[id].el);
     nodes[id].el.remove();
     delete nodes[id];
     for (let i = edges.length - 1; i >= 0; i--) {
@@ -254,11 +280,15 @@
     if (deleteChildren) {
       const g = groups[id];
       Object.values(nodes).forEach(n => {
-        if (n.x >= g.x && n.x <= g.x + g.width && n.y >= g.y && n.y <= g.y + g.height) {
+        const w = n.width || n.el.offsetWidth || 0;
+        const h = n.height || n.el.offsetHeight || 0;
+        // Check if top-left is strictly inside the group
+        if (n.x >= g.x && n.x + w <= g.x + g.width && n.y >= g.y && n.y + h <= g.y + g.height) {
           deleteNode(n.id);
         }
       });
     }
+    resizeObserver.unobserve(groups[id].el);
     groups[id].el.remove();
     delete groups[id];
     renderMinimap();
@@ -273,6 +303,8 @@
         id: n.id,
         x: n.x,
         y: n.y,
+        width: n.width,
+        height: n.height,
         text: n.el.innerText,
         color: n.el.style.backgroundColor
       }));
@@ -308,7 +340,7 @@
       panX = state.panX || 0;
       panY = state.panY || 0;
       if (state.groups) state.groups.forEach(g => createGroup(g.x, g.y, g.width, g.height, g.id));
-      if (state.nodes) state.nodes.forEach(n => createNode(n.x, n.y, n.id, n.text, n.color));
+      if (state.nodes) state.nodes.forEach(n => createNode(n.x, n.y, n.id, n.text, n.color, n.width, n.height));
       if (state.edges) {
         state.edges.forEach(e => edges.push(e));
         renderEdges();
@@ -320,6 +352,34 @@
       return false;
     }
   }
+  
+  const resizeObserver = new ResizeObserver(entries => {
+    let stateChanged = false;
+    for (let entry of entries) {
+      const el = entry.target;
+      if (el.classList.contains('node')) {
+        const id = Object.keys(nodes).find(k => nodes[k].el === el);
+        if (id) {
+          if (nodes[id].width !== el.offsetWidth || nodes[id].height !== el.offsetHeight) {
+            nodes[id].width = el.offsetWidth;
+            nodes[id].height = el.offsetHeight;
+            renderEdges();
+            renderMinimap();
+            stateChanged = true;
+          }
+        }
+      } else if (el.classList.contains('group-box')) {
+        const id = Object.keys(groups).find(k => groups[k].el === el);
+        if (id) {
+          if (groups[id].width !== el.offsetWidth || groups[id].height !== el.offsetHeight) {
+            updateGroupPos(id, groups[id].x, groups[id].y, el.offsetWidth, el.offsetHeight);
+            stateChanged = true;
+          }
+        }
+      }
+    }
+    if (stateChanged) saveState();
+  });
   
   function getCanvasCoords(clientX, clientY) {
     return {
@@ -340,10 +400,12 @@
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
     
     Object.values(nodes).forEach(n => {
-      minX = Math.min(minX, n.x - 30);
-      minY = Math.min(minY, n.y - 20);
-      maxX = Math.max(maxX, n.x + 30);
-      maxY = Math.max(maxY, n.y + 20);
+      const w = n.width || n.el.offsetWidth || 40;
+      const h = n.height || n.el.offsetHeight || 24;
+      minX = Math.min(minX, n.x);
+      minY = Math.min(minY, n.y);
+      maxX = Math.max(maxX, n.x + w);
+      maxY = Math.max(maxY, n.y + h);
     });
     
     Object.values(groups).forEach(g => {
@@ -392,9 +454,11 @@
     });
     
     Object.values(nodes).forEach(n => {
-      const p = map(n.x - 20, n.y - 12);
+      const w = n.width || n.el.offsetWidth || 40;
+      const h = n.height || n.el.offsetHeight || 24;
+      const p = map(n.x, n.y);
       minimapCtx.fillStyle = n.el.style.backgroundColor || '#fff';
-      minimapCtx.fillRect(p.x, p.y, 40 * scale, 24 * scale);
+      minimapCtx.fillRect(p.x, p.y, w * scale, h * scale);
     });
     
     const vp1 = map(-panX, -panY);
@@ -409,14 +473,24 @@
       const source = nodes[edge.source];
       const target = nodes[edge.target];
       if (source && target) {
-        const dx = target.x - source.x;
-        const dy = target.y - source.y;
+        const sw = source.width || source.el.offsetWidth || 0;
+        const sh = source.height || source.el.offsetHeight || 0;
+        const tw = target.width || target.el.offsetWidth || 0;
+        const th = target.height || target.el.offsetHeight || 0;
+        
+        const sx = source.x + sw / 2;
+        const sy = source.y + sh / 2;
+        const tx = target.x + tw / 2;
+        const ty = target.y + th / 2;
+        
+        const dx = tx - sx;
+        const dy = ty - sy;
         const dist = Math.sqrt(dx*dx + dy*dy);
-        const cx = source.x + dx / 2;
-        const cy = source.y + dy / 2 + (dist * 0.2);
+        const cx = sx + dx / 2;
+        const cy = sy + dy / 2 + (dist * 0.2);
         
         const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-        path.setAttribute('d', `M ${source.x} ${source.y} Q ${cx} ${cy} ${target.x} ${target.y}`);
+        path.setAttribute('d', `M ${sx} ${sy} Q ${cx} ${cy} ${tx} ${ty}`);
         path.setAttribute('stroke', 'rgba(255, 255, 255, 0.4)');
         path.setAttribute('stroke-width', '4');
         path.setAttribute('fill', 'none');
@@ -468,15 +542,25 @@
     groups[id].el.style.top = groups[id].y + 'px';
     groups[id].el.style.width = groups[id].width + 'px';
     groups[id].el.style.height = groups[id].height + 'px';
+    groups[id].el.style.zIndex = -Math.round(groups[id].width * groups[id].height);
     renderMinimap();
     saveState();
   }
 
-  function createNode(x, y, idToUse, textToUse, colorToUse) {
+  function createNode(x, y, idToUse, textToUse, colorToUse, widthToUse, heightToUse) {
     const id = idToUse || ('node_' + (nodeIdCounter++));
     const el = document.createElement('div');
     el.className = 'node';
     el.contentEditable = true;
+    
+    if (widthToUse) el.style.width = widthToUse + 'px';
+    if (heightToUse) el.style.height = heightToUse + 'px';
+    
+    if (!idToUse) {
+      x = x - 20;
+      y = y - 12;
+    }
+    
     el.style.left = x + 'px';
     el.style.top = y + 'px';
     el.style.backgroundColor = colorToUse || colors[colorIndex];
@@ -488,6 +572,10 @@
     
     el.addEventListener('mousedown', (e) => {
       selectElement(id, 'node');
+      if (e.offsetX >= el.offsetWidth - 16 && e.offsetY >= el.offsetHeight - 16) {
+        return; 
+      }
+      
       if (e.button === 2) {
         e.stopPropagation();
         drawingEdgeSource = id;
@@ -510,17 +598,21 @@
     });
     
     el.addEventListener('mouseup', (e) => {
-      if (drawingEdgeSource && drawingEdgeSource !== id) {
+      if (drawingEdgeSource) {
         e.stopPropagation();
-        const exists = edges.some(edge => 
-          (edge.source === drawingEdgeSource && edge.target === id) ||
-          (edge.target === drawingEdgeSource && edge.source === id)
-        );
-        if (!exists) {
-          edges.push({ source: drawingEdgeSource, target: id });
-          renderEdges();
-          saveState();
+        if (drawingEdgeSource !== id) {
+          const exists = edges.some(edge => 
+            (edge.source === drawingEdgeSource && edge.target === id) ||
+            (edge.target === drawingEdgeSource && edge.source === id)
+          );
+          if (!exists) {
+            edges.push({ source: drawingEdgeSource, target: id });
+            renderEdges();
+            saveState();
+          }
         }
+        drawingEdgeSource = null;
+        clearTempEdge();
       }
     });
 
@@ -541,6 +633,8 @@
         document.execCommand('selectAll', false, null);
       }, 0);
     }
+    
+    resizeObserver.observe(el);
     renderMinimap();
     saveState();
   }
@@ -552,22 +646,27 @@
     
     el.addEventListener('mousedown', (e) => {
       selectElement(id, 'group');
+      if (e.offsetX >= el.offsetWidth - 16 && e.offsetY >= el.offsetHeight - 16) {
+        return; 
+      }
       if (e.button === 0 && !e.target.closest('.node')) {
         e.stopPropagation();
         draggingGroup = id;
         groupDragStart = getCanvasCoords(e.clientX, e.clientY);
         
         const g = groups[id];
-        groupDragNodes = Object.values(nodes).filter(n => 
-          n.x >= g.x && n.x <= g.x + g.width &&
-          n.y >= g.y && n.y <= g.y + g.height
-        ).map(n => ({ id: n.id, startX: n.x, startY: n.y }));
+        groupDragNodes = Object.values(nodes).filter(n => {
+          const nw = n.width || n.el.offsetWidth || 0;
+          const nh = n.height || n.el.offsetHeight || 0;
+          return n.x >= g.x && n.x + nw <= g.x + g.width && n.y >= g.y && n.y + nh <= g.y + g.height;
+        }).map(n => ({ id: n.id, startX: n.x, startY: n.y }));
       }
     });
     
     groupsLayer.appendChild(el);
     groups[id] = { id, x, y, width: w, height: h, el };
     updateGroupPos(id, x, y, w, h);
+    resizeObserver.observe(el);
     return id;
   }
 
@@ -588,9 +687,11 @@
           deleteNode(selectedElementId);
         } else if (selectedElementType === 'group') {
           const g = groups[selectedElementId];
-          const children = Object.values(nodes).filter(n => 
-            n.x >= g.x && n.x <= g.x + g.width && n.y >= g.y && n.y <= g.y + g.height
-          );
+          const children = Object.values(nodes).filter(n => {
+            const nw = n.width || n.el.offsetWidth || 0;
+            const nh = n.height || n.el.offsetHeight || 0;
+            return n.x >= g.x && n.x + nw <= g.x + g.width && n.y >= g.y && n.y + nh <= g.y + g.height;
+          });
           let shouldDeleteChildren = false;
           if (children.length > 0) {
             shouldDeleteChildren = window.confirm(`This group contains ${children.length} node(s). Do you want to delete them as well?`);
@@ -650,7 +751,9 @@
       updateNodePos(draggingNode, coords.x - dragOffset.x, coords.y - dragOffset.y);
     } else if (drawingEdgeSource) {
       const source = nodes[drawingEdgeSource];
-      renderTempEdge(source.x, source.y, coords.x, coords.y);
+      const sw = source.width || source.el.offsetWidth || 0;
+      const sh = source.height || source.el.offsetHeight || 0;
+      renderTempEdge(source.x + sw/2, source.y + sh/2, coords.x, coords.y);
     } else if (isDraggingBackground) {
       const dx = Math.abs(coords.x - drawingGroupStart.x);
       const dy = Math.abs(coords.y - drawingGroupStart.y);
@@ -701,6 +804,7 @@
     if (drawingGroup) {
       const g = groups[drawingGroup];
       if (g.width < 10 || g.height < 10) {
+        resizeObserver.unobserve(g.el);
         g.el.remove();
         delete groups[drawingGroup];
         renderMinimap();
