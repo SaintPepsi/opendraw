@@ -164,6 +164,34 @@
   #instructions b {
     color: rgba(255, 255, 255, 0.95);
   }
+
+  #toolbar {
+    position: fixed;
+    top: 24px;
+    left: 24px;
+    display: flex;
+    gap: 8px;
+    z-index: 100;
+  }
+
+  #toolbar button {
+    font-family: 'Outfit', sans-serif;
+    font-size: 14px;
+    font-weight: 500;
+    color: rgba(255, 255, 255, 0.9);
+    background: rgba(0, 0, 0, 0.6);
+    backdrop-filter: blur(8px);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    border-radius: 8px;
+    padding: 8px 16px;
+    cursor: pointer;
+    box-shadow: 0 4px 20px rgba(0, 0, 0, 0.3);
+    transition: background-color 0.15s ease;
+  }
+
+  #toolbar button:hover {
+    background: rgba(255, 255, 255, 0.12);
+  }
 </style>
 </head>
 <body>
@@ -177,6 +205,12 @@
     <div id="groups-layer"></div>
     <div id="nodes-layer"></div>
   </div>
+</div>
+
+<div id="toolbar">
+  <button id="save-btn" title="Save drawing to a JSON file">Save</button>
+  <button id="load-btn" title="Load drawing from a JSON file">Load</button>
+  <input type="file" id="load-input" accept="application/json" hidden>
 </div>
 
 <canvas id="minimap" width="150" height="100"></canvas>
@@ -297,61 +331,99 @@
   }
 
   let saveTimeout = null;
+  function buildStateObject() {
+    const serializedNodes = Object.values(nodes).map(n => ({
+      id: n.id,
+      x: n.x,
+      y: n.y,
+      width: n.width,
+      height: n.height,
+      text: n.el.innerText,
+      color: n.el.style.backgroundColor
+    }));
+    const serializedGroups = Object.values(groups).map(g => ({
+      id: g.id,
+      x: g.x,
+      y: g.y,
+      width: g.width,
+      height: g.height
+    }));
+    return {
+      nodes: serializedNodes,
+      edges,
+      groups: serializedGroups,
+      nodeIdCounter,
+      groupIdCounter,
+      colorIndex,
+      panX,
+      panY
+    };
+  }
+
   function saveState() {
     clearTimeout(saveTimeout);
     saveTimeout = setTimeout(() => {
-      const serializedNodes = Object.values(nodes).map(n => ({
-        id: n.id,
-        x: n.x,
-        y: n.y,
-        width: n.width,
-        height: n.height,
-        text: n.el.innerText,
-        color: n.el.style.backgroundColor
-      }));
-      const serializedGroups = Object.values(groups).map(g => ({
-        id: g.id,
-        x: g.x,
-        y: g.y,
-        width: g.width,
-        height: g.height
-      }));
-      const state = {
-        nodes: serializedNodes,
-        edges,
-        groups: serializedGroups,
-        nodeIdCounter,
-        groupIdCounter,
-        colorIndex,
-        panX,
-        panY
-      };
-      localStorage.setItem('excalidraw-state', JSON.stringify(state));
+      localStorage.setItem('excalidraw-state', JSON.stringify(buildStateObject()));
     }, 100);
+  }
+
+  function clearCanvas() {
+    clearSelection();
+    Object.keys(nodes).forEach(id => deleteNode(id));
+    Object.keys(groups).forEach(id => deleteGroup(id, false));
+    edges.length = 0;
+  }
+
+  function applyStateObject(state) {
+    clearCanvas();
+    nodeIdCounter = state.nodeIdCounter || 0;
+    groupIdCounter = state.groupIdCounter || 0;
+    colorIndex = state.colorIndex || 0;
+    panX = state.panX || 0;
+    panY = state.panY || 0;
+    if (state.groups) state.groups.forEach(g => createGroup(g.x, g.y, g.width, g.height, g.id));
+    if (state.nodes) state.nodes.forEach(n => createNode(n.x, n.y, n.id, n.text, n.color, n.width, n.height));
+    if (state.edges) {
+      state.edges.forEach(e => edges.push(e));
+      renderEdges();
+    }
+    updateCanvasTransform();
   }
 
   function loadState() {
     const saved = localStorage.getItem('excalidraw-state');
     if (!saved) return false;
     try {
-      const state = JSON.parse(saved);
-      nodeIdCounter = state.nodeIdCounter || 0;
-      groupIdCounter = state.groupIdCounter || 0;
-      colorIndex = state.colorIndex || 0;
-      panX = state.panX || 0;
-      panY = state.panY || 0;
-      if (state.groups) state.groups.forEach(g => createGroup(g.x, g.y, g.width, g.height, g.id));
-      if (state.nodes) state.nodes.forEach(n => createNode(n.x, n.y, n.id, n.text, n.color, n.width, n.height));
-      if (state.edges) {
-        state.edges.forEach(e => edges.push(e));
-        renderEdges();
-      }
-      updateCanvasTransform();
+      applyStateObject(JSON.parse(saved));
       return true;
     } catch (e) {
       console.error('Failed to load state', e);
       return false;
     }
+  }
+
+  function saveToFile() {
+    const blob = new Blob([JSON.stringify(buildStateObject(), null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'drawing.json';
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  function loadFromFile(file) {
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        applyStateObject(JSON.parse(reader.result));
+        saveState();
+      } catch (e) {
+        console.error('Failed to load file', e);
+        alert('Could not load that file — is it a valid drawing JSON export?');
+      }
+    };
+    reader.readAsText(file);
   }
   
   const resizeObserver = new ResizeObserver(entries => {
@@ -850,6 +922,16 @@
     clearTempEdge();
   });
   
+  document.getElementById('save-btn').addEventListener('click', saveToFile);
+  document.getElementById('load-btn').addEventListener('click', () => {
+    document.getElementById('load-input').click();
+  });
+  document.getElementById('load-input').addEventListener('change', (e) => {
+    const file = e.target.files[0];
+    if (file) loadFromFile(file);
+    e.target.value = '';
+  });
+
   // Load state on startup
   if (!loadState()) {
     updateCanvasTransform();
