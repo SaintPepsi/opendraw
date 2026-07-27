@@ -159,6 +159,58 @@
   let drawingGroup = null;
   let drawingGroupStart = { x: 0, y: 0 };
 
+  // Save / Load state
+  let saveTimeout = null;
+  function saveState() {
+    clearTimeout(saveTimeout);
+    saveTimeout = setTimeout(() => {
+      const serializedNodes = Object.values(nodes).map(n => ({
+        id: n.id,
+        x: n.x,
+        y: n.y,
+        text: n.el.innerText,
+        color: n.el.style.backgroundColor
+      }));
+      const serializedGroups = Object.values(groups).map(g => ({
+        id: g.id,
+        x: g.x,
+        y: g.y,
+        width: g.width,
+        height: g.height
+      }));
+      const state = {
+        nodes: serializedNodes,
+        edges,
+        groups: serializedGroups,
+        nodeIdCounter,
+        groupIdCounter,
+        colorIndex
+      };
+      localStorage.setItem('excalidraw-state', JSON.stringify(state));
+    }, 100);
+  }
+
+  function loadState() {
+    const saved = localStorage.getItem('excalidraw-state');
+    if (!saved) return false;
+    try {
+      const state = JSON.parse(saved);
+      nodeIdCounter = state.nodeIdCounter || 0;
+      groupIdCounter = state.groupIdCounter || 0;
+      colorIndex = state.colorIndex || 0;
+      if (state.groups) state.groups.forEach(g => createGroup(g.x, g.y, g.width, g.height, g.id));
+      if (state.nodes) state.nodes.forEach(n => createNode(n.x, n.y, n.id, n.text, n.color));
+      if (state.edges) {
+        state.edges.forEach(e => edges.push(e));
+        renderEdges();
+      }
+      return true;
+    } catch (e) {
+      console.error('Failed to load state', e);
+      return false;
+    }
+  }
+
   // Rendering Helpers
   function renderEdges() {
     edgesLayer.innerHTML = '';
@@ -211,6 +263,7 @@
     nodes[id].el.style.left = x + 'px';
     nodes[id].el.style.top = y + 'px';
     renderEdges();
+    saveState();
   }
   
   function updateGroupPos(id, x, y, width, height) {
@@ -223,19 +276,22 @@
     groups[id].el.style.top = groups[id].y + 'px';
     groups[id].el.style.width = groups[id].width + 'px';
     groups[id].el.style.height = groups[id].height + 'px';
+    saveState();
   }
 
-  function createNode(x, y) {
-    const id = 'node_' + (nodeIdCounter++);
+  function createNode(x, y, idToUse, textToUse, colorToUse) {
+    const id = idToUse || ('node_' + (nodeIdCounter++));
     const el = document.createElement('div');
     el.className = 'node';
     el.contentEditable = true;
     el.style.left = x + 'px';
     el.style.top = y + 'px';
-    el.style.backgroundColor = colors[colorIndex];
-    colorIndex = (colorIndex + 1) % colors.length;
+    el.style.backgroundColor = colorToUse || colors[colorIndex];
+    if (!colorToUse) {
+      colorIndex = (colorIndex + 1) % colors.length;
+    }
     
-    el.innerText = 'Text';
+    el.innerText = textToUse !== undefined ? textToUse : 'Text';
     
     el.addEventListener('mousedown', (e) => {
       if (e.button === 2) {
@@ -268,11 +324,12 @@
         if (!exists) {
           edges.push({ source: drawingEdgeSource, target: id });
           renderEdges();
+          saveState();
         }
       }
     });
 
-    el.addEventListener('input', () => renderEdges());
+    el.addEventListener('input', () => { renderEdges(); saveState(); });
     
     el.addEventListener('blur', () => {
       if (el.innerText.trim() === '') {
@@ -284,20 +341,24 @@
           }
         }
         renderEdges();
+        saveState();
       }
     });
     
     nodesLayer.appendChild(el);
     nodes[id] = { id, x, y, el };
     
-    setTimeout(() => {
-      el.focus();
-      document.execCommand('selectAll', false, null);
-    }, 0);
+    if (!idToUse) {
+      setTimeout(() => {
+        el.focus();
+        document.execCommand('selectAll', false, null);
+      }, 0);
+    }
+    saveState();
   }
 
-  function createGroup(x, y, w, h) {
-    const id = 'group_' + (groupIdCounter++);
+  function createGroup(x, y, w, h, idToUse) {
+    const id = idToUse || ('group_' + (groupIdCounter++));
     const el = document.createElement('div');
     el.className = 'group-box';
     
@@ -376,6 +437,7 @@
       if (g.width < 10 || g.height < 10) {
         g.el.remove();
         delete groups[drawingGroup];
+        saveState();
       }
       drawingGroup = null;
     }
@@ -390,6 +452,9 @@
     draggingGroup = null;
     clearTempEdge();
   });
+  
+  // Load state on startup
+  loadState();
 
 </script>
 </body>
