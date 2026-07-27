@@ -1,0 +1,396 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Simple Excalidraw Clone</title>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600&display=swap');
+  
+  body {
+    margin: 0;
+    padding: 0;
+    background-color: #0f1115;
+    background-image: radial-gradient(rgba(255, 255, 255, 0.1) 1px, transparent 1px);
+    background-size: 24px 24px;
+    font-family: 'Outfit', sans-serif;
+    overflow: hidden;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+
+  #canvas {
+    position: relative;
+    width: 100vw;
+    height: 100vh;
+  }
+
+  #svg-layer, #groups-layer, #nodes-layer {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+  }
+
+  .node {
+    pointer-events: auto;
+    position: absolute;
+    padding: 12px 20px;
+    border-radius: 12px;
+    color: #111;
+    font-weight: 600;
+    font-size: 16px;
+    min-width: 40px;
+    min-height: 24px;
+    outline: none;
+    cursor: grab;
+    box-shadow: 0 4px 20px rgba(0, 0, 0, 0.3), inset 0 1px 1px rgba(255, 255, 255, 0.5);
+    white-space: pre-wrap;
+    word-wrap: break-word;
+    transform: translate(-50%, -50%);
+    transition: box-shadow 0.2s ease, transform 0.1s ease;
+  }
+
+  .node:active {
+    cursor: grabbing;
+    transform: translate(-50%, -50%) scale(0.98);
+  }
+
+  .node:focus {
+    box-shadow: 0 0 0 4px rgba(255, 255, 255, 0.2), 0 4px 20px rgba(0, 0, 0, 0.3);
+    cursor: text;
+    transform: translate(-50%, -50%);
+    user-select: text;
+    -webkit-user-select: text;
+  }
+
+  .group-box {
+    pointer-events: auto;
+    position: absolute;
+    border: 2px dashed rgba(255, 255, 255, 0.15);
+    background-color: rgba(255, 255, 255, 0.02);
+    border-radius: 16px;
+    cursor: grab;
+    box-sizing: border-box;
+    transition: background-color 0.2s ease, border-color 0.2s ease;
+  }
+
+  .group-box:hover {
+    background-color: rgba(255, 255, 255, 0.04);
+    border-color: rgba(255, 255, 255, 0.25);
+  }
+
+  .group-box:active {
+    cursor: grabbing;
+  }
+
+  #instructions {
+    position: fixed;
+    bottom: 24px;
+    right: 24px;
+    background: rgba(0, 0, 0, 0.6);
+    backdrop-filter: blur(8px);
+    padding: 16px 20px;
+    border-radius: 12px;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    color: rgba(255, 255, 255, 0.7);
+    font-size: 14px;
+    line-height: 1.8;
+    pointer-events: none;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+  }
+
+  #instructions b {
+    color: rgba(255, 255, 255, 0.95);
+  }
+</style>
+</head>
+<body>
+
+<div id="canvas">
+  <svg id="svg-layer">
+    <g id="edges-layer"></g>
+    <g id="temp-edge-layer"></g>
+  </svg>
+  <div id="groups-layer"></div>
+  <div id="nodes-layer"></div>
+</div>
+
+<div id="instructions">
+  <b>Double click</b> to add text<br>
+  <b>Right click + drag</b> to connect<br>
+  <b>Drag on background</b> to group
+</div>
+
+<script>
+  // Prevent context menu globally
+  window.addEventListener('contextmenu', e => e.preventDefault());
+
+  // State
+  const nodes = {};
+  const edges = [];
+  const groups = {};
+  
+  let nodeIdCounter = 0;
+  let groupIdCounter = 0;
+
+  // Pastel colors
+  const colors = ['#ffb3ba', '#ffdfba', '#ffffba', '#baffc9', '#bae1ff', '#e8baff'];
+  let colorIndex = 0;
+
+  const canvas = document.getElementById('canvas');
+  const nodesLayer = document.getElementById('nodes-layer');
+  const groupsLayer = document.getElementById('groups-layer');
+  const edgesLayer = document.getElementById('edges-layer');
+  const tempEdgeLayer = document.getElementById('temp-edge-layer');
+
+  // Interaction State
+  let draggingNode = null;
+  let dragOffset = { x: 0, y: 0 };
+  
+  let draggingGroup = null;
+  let groupDragNodes = [];
+  let groupDragStart = { x: 0, y: 0 };
+  
+  let drawingEdgeSource = null;
+  
+  let drawingGroup = null;
+  let drawingGroupStart = { x: 0, y: 0 };
+
+  // Rendering Helpers
+  function renderEdges() {
+    edgesLayer.innerHTML = '';
+    edges.forEach(edge => {
+      const source = nodes[edge.source];
+      const target = nodes[edge.target];
+      if (source && target) {
+        const dx = target.x - source.x;
+        const dy = target.y - source.y;
+        const dist = Math.sqrt(dx*dx + dy*dy);
+        const cx = source.x + dx / 2;
+        const cy = source.y + dy / 2 + (dist * 0.2);
+        
+        const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        path.setAttribute('d', `M ${source.x} ${source.y} Q ${cx} ${cy} ${target.x} ${target.y}`);
+        path.setAttribute('stroke', 'rgba(255, 255, 255, 0.4)');
+        path.setAttribute('stroke-width', '4');
+        path.setAttribute('fill', 'none');
+        path.setAttribute('stroke-linecap', 'round');
+        edgesLayer.appendChild(path);
+      }
+    });
+  }
+
+  function renderTempEdge(x1, y1, x2, y2) {
+    tempEdgeLayer.innerHTML = '';
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const dist = Math.sqrt(dx*dx + dy*dy);
+    const cx = x1 + dx / 2;
+    const cy = y1 + dy / 2 + (dist * 0.2);
+    
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', `M ${x1} ${y1} Q ${cx} ${cy} ${x2} ${y2}`);
+    path.setAttribute('stroke', 'rgba(255, 255, 255, 0.4)');
+    path.setAttribute('stroke-width', '4');
+    path.setAttribute('stroke-dasharray', '8,8');
+    path.setAttribute('fill', 'none');
+    path.setAttribute('stroke-linecap', 'round');
+    tempEdgeLayer.appendChild(path);
+  }
+
+  function clearTempEdge() {
+    tempEdgeLayer.innerHTML = '';
+  }
+
+  function updateNodePos(id, x, y) {
+    nodes[id].x = x;
+    nodes[id].y = y;
+    nodes[id].el.style.left = x + 'px';
+    nodes[id].el.style.top = y + 'px';
+    renderEdges();
+  }
+  
+  function updateGroupPos(id, x, y, width, height) {
+    groups[id].x = x;
+    groups[id].y = y;
+    if (width !== undefined) groups[id].width = width;
+    if (height !== undefined) groups[id].height = height;
+    
+    groups[id].el.style.left = groups[id].x + 'px';
+    groups[id].el.style.top = groups[id].y + 'px';
+    groups[id].el.style.width = groups[id].width + 'px';
+    groups[id].el.style.height = groups[id].height + 'px';
+  }
+
+  function createNode(x, y) {
+    const id = 'node_' + (nodeIdCounter++);
+    const el = document.createElement('div');
+    el.className = 'node';
+    el.contentEditable = true;
+    el.style.left = x + 'px';
+    el.style.top = y + 'px';
+    el.style.backgroundColor = colors[colorIndex];
+    colorIndex = (colorIndex + 1) % colors.length;
+    
+    el.innerText = 'Text';
+    
+    el.addEventListener('mousedown', (e) => {
+      if (e.button === 2) {
+        e.stopPropagation();
+        drawingEdgeSource = id;
+      } else if (e.button === 0) {
+        if (document.activeElement !== el) {
+          e.stopPropagation();
+          draggingNode = id;
+          dragOffset.x = e.clientX - nodes[id].x;
+          dragOffset.y = e.clientY - nodes[id].y;
+          e.preventDefault();
+        }
+      }
+    });
+    
+    el.addEventListener('dblclick', (e) => {
+      e.stopPropagation();
+      el.focus();
+      document.execCommand('selectAll', false, null);
+    });
+    
+    el.addEventListener('mouseup', (e) => {
+      if (drawingEdgeSource && drawingEdgeSource !== id) {
+        e.stopPropagation();
+        const exists = edges.some(edge => 
+          (edge.source === drawingEdgeSource && edge.target === id) ||
+          (edge.target === drawingEdgeSource && edge.source === id)
+        );
+        if (!exists) {
+          edges.push({ source: drawingEdgeSource, target: id });
+          renderEdges();
+        }
+      }
+    });
+
+    el.addEventListener('input', () => renderEdges());
+    
+    el.addEventListener('blur', () => {
+      if (el.innerText.trim() === '') {
+        delete nodes[id];
+        el.remove();
+        for (let i = edges.length - 1; i >= 0; i--) {
+          if (edges[i].source === id || edges[i].target === id) {
+            edges.splice(i, 1);
+          }
+        }
+        renderEdges();
+      }
+    });
+    
+    nodesLayer.appendChild(el);
+    nodes[id] = { id, x, y, el };
+    
+    setTimeout(() => {
+      el.focus();
+      document.execCommand('selectAll', false, null);
+    }, 0);
+  }
+
+  function createGroup(x, y, w, h) {
+    const id = 'group_' + (groupIdCounter++);
+    const el = document.createElement('div');
+    el.className = 'group-box';
+    
+    el.addEventListener('mousedown', (e) => {
+      if (e.button === 0 && !e.target.closest('.node')) {
+        e.stopPropagation();
+        draggingGroup = id;
+        groupDragStart = { x: e.clientX, y: e.clientY };
+        
+        const g = groups[id];
+        groupDragNodes = Object.values(nodes).filter(n => 
+          n.x >= g.x && n.x <= g.x + g.width &&
+          n.y >= g.y && n.y <= g.y + g.height
+        ).map(n => ({ id: n.id, startX: n.x, startY: n.y }));
+      }
+    });
+    
+    groupsLayer.appendChild(el);
+    groups[id] = { id, x, y, width: w, height: h, el };
+    updateGroupPos(id, x, y, w, h);
+    return id;
+  }
+
+  // Global mouse events
+  window.addEventListener('dblclick', (e) => {
+    if (e.target.closest('.node')) return;
+    createNode(e.clientX, e.clientY);
+  });
+
+  window.addEventListener('mousedown', (e) => {
+    if (e.button === 0 && !e.target.closest('.node') && !e.target.closest('.group-box')) {
+      drawingGroupStart = { x: e.clientX, y: e.clientY };
+      drawingGroup = createGroup(e.clientX, e.clientY, 0, 0);
+    }
+  });
+
+  window.addEventListener('mousemove', (e) => {
+    if (draggingNode) {
+      updateNodePos(draggingNode, e.clientX - dragOffset.x, e.clientY - dragOffset.y);
+    } else if (drawingEdgeSource) {
+      const source = nodes[drawingEdgeSource];
+      renderTempEdge(source.x, source.y, e.clientX, e.clientY);
+    } else if (drawingGroup) {
+      const x = Math.min(e.clientX, drawingGroupStart.x);
+      const y = Math.min(e.clientY, drawingGroupStart.y);
+      const w = Math.abs(e.clientX - drawingGroupStart.x);
+      const h = Math.abs(e.clientY - drawingGroupStart.y);
+      updateGroupPos(drawingGroup, x, y, w, h);
+    } else if (draggingGroup) {
+      const dx = e.clientX - groupDragStart.x;
+      const dy = e.clientY - groupDragStart.y;
+      
+      const g = groups[draggingGroup];
+      updateGroupPos(draggingGroup, g.x + dx, g.y + dy);
+      
+      groupDragNodes.forEach(n => {
+        updateNodePos(n.id, n.startX + dx, n.startY + dy);
+      });
+      
+      groupDragStart = { x: e.clientX, y: e.clientY };
+      groupDragNodes.forEach(n => {
+        n.startX = nodes[n.id].x;
+        n.startY = nodes[n.id].y;
+      });
+    }
+  });
+
+  window.addEventListener('mouseup', (e) => {
+    draggingNode = null;
+    if (drawingEdgeSource) {
+      drawingEdgeSource = null;
+      clearTempEdge();
+    }
+    if (drawingGroup) {
+      const g = groups[drawingGroup];
+      if (g.width < 10 || g.height < 10) {
+        g.el.remove();
+        delete groups[drawingGroup];
+      }
+      drawingGroup = null;
+    }
+    draggingGroup = null;
+    groupDragNodes = [];
+  });
+  
+  window.addEventListener('mouseleave', () => {
+    draggingNode = null;
+    drawingEdgeSource = null;
+    drawingGroup = null;
+    draggingGroup = null;
+    clearTempEdge();
+  });
+
+</script>
+</body>
+</html>
