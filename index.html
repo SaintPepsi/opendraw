@@ -19,10 +19,20 @@
     -webkit-user-select: none;
   }
 
-  #canvas {
+  #viewport {
     position: relative;
     width: 100vw;
     height: 100vh;
+    overflow: hidden;
+  }
+
+  #canvas {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100vw;
+    height: 100vh;
+    transform-origin: 0 0;
   }
 
   #svg-layer, #groups-layer, #nodes-layer {
@@ -32,6 +42,7 @@
     width: 100%;
     height: 100%;
     pointer-events: none;
+    overflow: visible;
   }
 
   .node {
@@ -86,6 +97,20 @@
     cursor: grabbing;
   }
 
+  #minimap {
+    position: fixed;
+    bottom: 24px;
+    left: 24px;
+    width: 150px;
+    height: 100px;
+    background: rgba(0, 0, 0, 0.4);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    border-radius: 8px;
+    backdrop-filter: blur(4px);
+    pointer-events: none;
+    z-index: 100;
+  }
+
   #instructions {
     position: fixed;
     bottom: 24px;
@@ -100,6 +125,7 @@
     line-height: 1.8;
     pointer-events: none;
     box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+    z-index: 100;
   }
 
   #instructions b {
@@ -109,26 +135,29 @@
 </head>
 <body>
 
-<div id="canvas">
-  <svg id="svg-layer">
-    <g id="edges-layer"></g>
-    <g id="temp-edge-layer"></g>
-  </svg>
-  <div id="groups-layer"></div>
-  <div id="nodes-layer"></div>
+<div id="viewport">
+  <div id="canvas">
+    <svg id="svg-layer">
+      <g id="edges-layer"></g>
+      <g id="temp-edge-layer"></g>
+    </svg>
+    <div id="groups-layer"></div>
+    <div id="nodes-layer"></div>
+  </div>
 </div>
+
+<canvas id="minimap" width="150" height="100"></canvas>
 
 <div id="instructions">
   <b>Double click</b> to add text<br>
   <b>Right click + drag</b> to connect<br>
-  <b>Drag on background</b> to group
+  <b>Drag on background</b> to group<br>
+  <b>Space + drag / Mid-click</b> to pan
 </div>
 
 <script>
-  // Prevent context menu globally
   window.addEventListener('contextmenu', e => e.preventDefault());
 
-  // State
   const nodes = {};
   const edges = [];
   const groups = {};
@@ -136,17 +165,21 @@
   let nodeIdCounter = 0;
   let groupIdCounter = 0;
 
-  // Pastel colors
   const colors = ['#ffb3ba', '#ffdfba', '#ffffba', '#baffc9', '#bae1ff', '#e8baff'];
   let colorIndex = 0;
+
+  let panX = 0;
+  let panY = 0;
 
   const canvas = document.getElementById('canvas');
   const nodesLayer = document.getElementById('nodes-layer');
   const groupsLayer = document.getElementById('groups-layer');
   const edgesLayer = document.getElementById('edges-layer');
   const tempEdgeLayer = document.getElementById('temp-edge-layer');
+  
+  const minimapCanvas = document.getElementById('minimap');
+  const minimapCtx = minimapCanvas.getContext('2d');
 
-  // Interaction State
   let draggingNode = null;
   let dragOffset = { x: 0, y: 0 };
   
@@ -158,8 +191,13 @@
   
   let drawingGroup = null;
   let drawingGroupStart = { x: 0, y: 0 };
+  
+  let isPanning = false;
+  let panStart = { x: 0, y: 0 };
+  let isSpacePressed = false;
+  
+  let isDraggingBackground = false;
 
-  // Save / Load state
   let saveTimeout = null;
   function saveState() {
     clearTimeout(saveTimeout);
@@ -184,7 +222,9 @@
         groups: serializedGroups,
         nodeIdCounter,
         groupIdCounter,
-        colorIndex
+        colorIndex,
+        panX,
+        panY
       };
       localStorage.setItem('excalidraw-state', JSON.stringify(state));
     }, 100);
@@ -198,20 +238,104 @@
       nodeIdCounter = state.nodeIdCounter || 0;
       groupIdCounter = state.groupIdCounter || 0;
       colorIndex = state.colorIndex || 0;
+      panX = state.panX || 0;
+      panY = state.panY || 0;
       if (state.groups) state.groups.forEach(g => createGroup(g.x, g.y, g.width, g.height, g.id));
       if (state.nodes) state.nodes.forEach(n => createNode(n.x, n.y, n.id, n.text, n.color));
       if (state.edges) {
         state.edges.forEach(e => edges.push(e));
         renderEdges();
       }
+      updateCanvasTransform();
       return true;
     } catch (e) {
       console.error('Failed to load state', e);
       return false;
     }
   }
+  
+  function getCanvasCoords(clientX, clientY) {
+    return {
+      x: clientX - panX,
+      y: clientY - panY
+    };
+  }
+  
+  function updateCanvasTransform() {
+    canvas.style.transform = `translate(${panX}px, ${panY}px)`;
+    document.body.style.backgroundPosition = `${panX}px ${panY}px`;
+    renderMinimap();
+  }
 
-  // Rendering Helpers
+  function renderMinimap() {
+    minimapCtx.clearRect(0, 0, 150, 100);
+    
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    
+    Object.values(nodes).forEach(n => {
+      minX = Math.min(minX, n.x - 30);
+      minY = Math.min(minY, n.y - 20);
+      maxX = Math.max(maxX, n.x + 30);
+      maxY = Math.max(maxY, n.y + 20);
+    });
+    
+    Object.values(groups).forEach(g => {
+      minX = Math.min(minX, g.x);
+      minY = Math.min(minY, g.y);
+      maxX = Math.max(maxX, g.x + g.width);
+      maxY = Math.max(maxY, g.y + g.height);
+    });
+    
+    minX = Math.min(minX, -panX);
+    minY = Math.min(minY, -panY);
+    maxX = Math.max(maxX, -panX + window.innerWidth);
+    maxY = Math.max(maxY, -panY + window.innerHeight);
+    
+    if (!isFinite(minX)) {
+      minX = -panX; minY = -panY;
+      maxX = -panX + window.innerWidth; maxY = -panY + window.innerHeight;
+    }
+    
+    const padding = 100;
+    minX -= padding; minY -= padding;
+    maxX += padding; maxY += padding;
+    
+    const width = maxX - minX;
+    const height = maxY - minY;
+    
+    const scaleX = 150 / width;
+    const scaleY = 100 / height;
+    const scale = Math.min(scaleX, scaleY);
+    
+    const offsetX = (150 - width * scale) / 2;
+    const offsetY = (100 - height * scale) / 2;
+    
+    const map = (x, y) => ({
+      x: (x - minX) * scale + offsetX,
+      y: (y - minY) * scale + offsetY
+    });
+    
+    minimapCtx.fillStyle = 'rgba(255, 255, 255, 0.05)';
+    minimapCtx.strokeStyle = 'rgba(255, 255, 255, 0.3)';
+    minimapCtx.lineWidth = 1;
+    Object.values(groups).forEach(g => {
+      const p1 = map(g.x, g.y);
+      minimapCtx.fillRect(p1.x, p1.y, g.width * scale, g.height * scale);
+      minimapCtx.strokeRect(p1.x, p1.y, g.width * scale, g.height * scale);
+    });
+    
+    Object.values(nodes).forEach(n => {
+      const p = map(n.x - 20, n.y - 12);
+      minimapCtx.fillStyle = n.el.style.backgroundColor || '#fff';
+      minimapCtx.fillRect(p.x, p.y, 40 * scale, 24 * scale);
+    });
+    
+    const vp1 = map(-panX, -panY);
+    minimapCtx.strokeStyle = '#fff';
+    minimapCtx.lineWidth = 1.5;
+    minimapCtx.strokeRect(vp1.x, vp1.y, window.innerWidth * scale, window.innerHeight * scale);
+  }
+
   function renderEdges() {
     edgesLayer.innerHTML = '';
     edges.forEach(edge => {
@@ -263,6 +387,7 @@
     nodes[id].el.style.left = x + 'px';
     nodes[id].el.style.top = y + 'px';
     renderEdges();
+    renderMinimap();
     saveState();
   }
   
@@ -276,6 +401,7 @@
     groups[id].el.style.top = groups[id].y + 'px';
     groups[id].el.style.width = groups[id].width + 'px';
     groups[id].el.style.height = groups[id].height + 'px';
+    renderMinimap();
     saveState();
   }
 
@@ -301,8 +427,9 @@
         if (document.activeElement !== el) {
           e.stopPropagation();
           draggingNode = id;
-          dragOffset.x = e.clientX - nodes[id].x;
-          dragOffset.y = e.clientY - nodes[id].y;
+          const coords = getCanvasCoords(e.clientX, e.clientY);
+          dragOffset.x = coords.x - nodes[id].x;
+          dragOffset.y = coords.y - nodes[id].y;
           e.preventDefault();
         }
       }
@@ -341,6 +468,7 @@
           }
         }
         renderEdges();
+        renderMinimap();
         saveState();
       }
     });
@@ -354,6 +482,7 @@
         document.execCommand('selectAll', false, null);
       }, 0);
     }
+    renderMinimap();
     saveState();
   }
 
@@ -366,7 +495,7 @@
       if (e.button === 0 && !e.target.closest('.node')) {
         e.stopPropagation();
         draggingGroup = id;
-        groupDragStart = { x: e.clientX, y: e.clientY };
+        groupDragStart = getCanvasCoords(e.clientX, e.clientY);
         
         const g = groups[id];
         groupDragNodes = Object.values(nodes).filter(n => 
@@ -382,34 +511,78 @@
     return id;
   }
 
-  // Global mouse events
+  // Input Handling
+  window.addEventListener('keydown', (e) => {
+    if (e.code === 'Space' && document.activeElement.tagName !== 'DIV') {
+      isSpacePressed = true;
+      document.body.style.cursor = 'grab';
+    }
+  });
+
+  window.addEventListener('keyup', (e) => {
+    if (e.code === 'Space') {
+      isSpacePressed = false;
+      document.body.style.cursor = '';
+    }
+  });
+
   window.addEventListener('dblclick', (e) => {
     if (e.target.closest('.node')) return;
-    createNode(e.clientX, e.clientY);
+    const coords = getCanvasCoords(e.clientX, e.clientY);
+    createNode(coords.x, coords.y);
   });
 
   window.addEventListener('mousedown', (e) => {
+    if (isSpacePressed || e.button === 1) { // Middle click or Space
+      e.preventDefault();
+      isPanning = true;
+      panStart = { x: e.clientX, y: e.clientY };
+      if (isSpacePressed) document.body.style.cursor = 'grabbing';
+      return;
+    }
+
     if (e.button === 0 && !e.target.closest('.node') && !e.target.closest('.group-box')) {
-      drawingGroupStart = { x: e.clientX, y: e.clientY };
-      drawingGroup = createGroup(e.clientX, e.clientY, 0, 0);
+      const coords = getCanvasCoords(e.clientX, e.clientY);
+      drawingGroupStart = coords;
+      isDraggingBackground = true;
     }
   });
 
   window.addEventListener('mousemove', (e) => {
+    if (isPanning) {
+      const dx = e.clientX - panStart.x;
+      const dy = e.clientY - panStart.y;
+      panX += dx;
+      panY += dy;
+      panStart = { x: e.clientX, y: e.clientY };
+      updateCanvasTransform();
+      saveState();
+      return;
+    }
+
+    const coords = getCanvasCoords(e.clientX, e.clientY);
+
     if (draggingNode) {
-      updateNodePos(draggingNode, e.clientX - dragOffset.x, e.clientY - dragOffset.y);
+      updateNodePos(draggingNode, coords.x - dragOffset.x, coords.y - dragOffset.y);
     } else if (drawingEdgeSource) {
       const source = nodes[drawingEdgeSource];
-      renderTempEdge(source.x, source.y, e.clientX, e.clientY);
+      renderTempEdge(source.x, source.y, coords.x, coords.y);
+    } else if (isDraggingBackground) {
+      const dx = Math.abs(coords.x - drawingGroupStart.x);
+      const dy = Math.abs(coords.y - drawingGroupStart.y);
+      if (dx > 5 || dy > 5) {
+        drawingGroup = createGroup(drawingGroupStart.x, drawingGroupStart.y, 0, 0);
+        isDraggingBackground = false;
+      }
     } else if (drawingGroup) {
-      const x = Math.min(e.clientX, drawingGroupStart.x);
-      const y = Math.min(e.clientY, drawingGroupStart.y);
-      const w = Math.abs(e.clientX - drawingGroupStart.x);
-      const h = Math.abs(e.clientY - drawingGroupStart.y);
+      const x = Math.min(coords.x, drawingGroupStart.x);
+      const y = Math.min(coords.y, drawingGroupStart.y);
+      const w = Math.abs(coords.x - drawingGroupStart.x);
+      const h = Math.abs(coords.y - drawingGroupStart.y);
       updateGroupPos(drawingGroup, x, y, w, h);
     } else if (draggingGroup) {
-      const dx = e.clientX - groupDragStart.x;
-      const dy = e.clientY - groupDragStart.y;
+      const dx = coords.x - groupDragStart.x;
+      const dy = coords.y - groupDragStart.y;
       
       const g = groups[draggingGroup];
       updateGroupPos(draggingGroup, g.x + dx, g.y + dy);
@@ -418,7 +591,7 @@
         updateNodePos(n.id, n.startX + dx, n.startY + dy);
       });
       
-      groupDragStart = { x: e.clientX, y: e.clientY };
+      groupDragStart = { x: coords.x, y: coords.y };
       groupDragNodes.forEach(n => {
         n.startX = nodes[n.id].x;
         n.startY = nodes[n.id].y;
@@ -427,6 +600,15 @@
   });
 
   window.addEventListener('mouseup', (e) => {
+    if (isPanning) {
+      isPanning = false;
+      if (isSpacePressed) document.body.style.cursor = 'grab';
+      else document.body.style.cursor = '';
+      return;
+    }
+    
+    isDraggingBackground = false;
+
     draggingNode = null;
     if (drawingEdgeSource) {
       drawingEdgeSource = null;
@@ -437,6 +619,7 @@
       if (g.width < 10 || g.height < 10) {
         g.el.remove();
         delete groups[drawingGroup];
+        renderMinimap();
         saveState();
       }
       drawingGroup = null;
@@ -446,6 +629,8 @@
   });
   
   window.addEventListener('mouseleave', () => {
+    isPanning = false;
+    isDraggingBackground = false;
     draggingNode = null;
     drawingEdgeSource = null;
     drawingGroup = null;
@@ -454,7 +639,9 @@
   });
   
   // Load state on startup
-  loadState();
+  if (!loadState()) {
+    updateCanvasTransform();
+  }
 
 </script>
 </body>
