@@ -219,6 +219,7 @@
   
   let draggingGroup = null;
   let groupDragNodes = [];
+  let groupDragSubGroups = [];
   let groupDragStart = { x: 0, y: 0 };
   
   let drawingEdgeSource = null;
@@ -394,7 +395,17 @@
     renderMinimap();
   }
 
+  let minimapRequested = false;
   function renderMinimap() {
+    if (minimapRequested) return;
+    minimapRequested = true;
+    requestAnimationFrame(() => {
+      minimapRequested = false;
+      _renderMinimapSync();
+    });
+  }
+
+  function _renderMinimapSync() {
     minimapCtx.clearRect(0, 0, 150, 100);
     
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
@@ -660,6 +671,10 @@
           const nh = n.height || n.el.offsetHeight || 0;
           return n.x >= g.x && n.x + nw <= g.x + g.width && n.y >= g.y && n.y + nh <= g.y + g.height;
         }).map(n => ({ id: n.id, startX: n.x, startY: n.y }));
+        
+        groupDragSubGroups = Object.values(groups).filter(sub => {
+          return sub.id !== id && sub.x >= g.x && sub.x + sub.width <= g.x + g.width && sub.y >= g.y && sub.y + sub.height <= g.y + g.height;
+        }).map(sub => ({ id: sub.id, startX: sub.x, startY: sub.y }));
       }
     });
     
@@ -778,10 +793,18 @@
         updateNodePos(n.id, n.startX + dx, n.startY + dy);
       });
       
+      groupDragSubGroups.forEach(sub => {
+        updateGroupPos(sub.id, sub.startX + dx, sub.startY + dy, groups[sub.id].width, groups[sub.id].height);
+      });
+      
       groupDragStart = { x: coords.x, y: coords.y };
       groupDragNodes.forEach(n => {
         n.startX = nodes[n.id].x;
         n.startY = nodes[n.id].y;
+      });
+      groupDragSubGroups.forEach(sub => {
+        sub.startX = groups[sub.id].x;
+        sub.startY = groups[sub.id].y;
       });
     }
   });
@@ -814,6 +837,7 @@
     }
     draggingGroup = null;
     groupDragNodes = [];
+    groupDragSubGroups = [];
   });
   
   window.addEventListener('mouseleave', () => {
