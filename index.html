@@ -69,6 +69,10 @@
     transform: translate(-50%, -50%) scale(0.98);
   }
 
+  .node.selected {
+    box-shadow: 0 0 0 4px rgba(100, 150, 255, 0.6), 0 4px 20px rgba(0, 0, 0, 0.3);
+  }
+
   .node:focus {
     box-shadow: 0 0 0 4px rgba(255, 255, 255, 0.2), 0 4px 20px rgba(0, 0, 0, 0.3);
     cursor: text;
@@ -95,6 +99,11 @@
 
   .group-box:active {
     cursor: grabbing;
+  }
+
+  .group-box.selected {
+    border-color: rgba(100, 150, 255, 0.8);
+    background-color: rgba(100, 150, 255, 0.1);
   }
 
   #minimap {
@@ -197,6 +206,64 @@
   let isSpacePressed = false;
   
   let isDraggingBackground = false;
+
+  let selectedElementId = null;
+  let selectedElementType = null;
+  
+  function selectElement(id, type) {
+    clearSelection();
+    selectedElementId = id;
+    selectedElementType = type;
+    if (type === 'node') {
+      if (nodes[id]) nodes[id].el.classList.add('selected');
+    } else if (type === 'group') {
+      if (groups[id]) groups[id].el.classList.add('selected');
+    }
+  }
+  
+  function clearSelection() {
+    if (selectedElementId) {
+      if (selectedElementType === 'node' && nodes[selectedElementId]) {
+        nodes[selectedElementId].el.classList.remove('selected');
+      } else if (selectedElementType === 'group' && groups[selectedElementId]) {
+        groups[selectedElementId].el.classList.remove('selected');
+      }
+    }
+    selectedElementId = null;
+    selectedElementType = null;
+  }
+
+  function deleteNode(id) {
+    if (!nodes[id]) return;
+    if (selectedElementId === id) clearSelection();
+    nodes[id].el.remove();
+    delete nodes[id];
+    for (let i = edges.length - 1; i >= 0; i--) {
+      if (edges[i].source === id || edges[i].target === id) {
+        edges.splice(i, 1);
+      }
+    }
+    renderEdges();
+    renderMinimap();
+    saveState();
+  }
+
+  function deleteGroup(id, deleteChildren) {
+    if (!groups[id]) return;
+    if (selectedElementId === id) clearSelection();
+    if (deleteChildren) {
+      const g = groups[id];
+      Object.values(nodes).forEach(n => {
+        if (n.x >= g.x && n.x <= g.x + g.width && n.y >= g.y && n.y <= g.y + g.height) {
+          deleteNode(n.id);
+        }
+      });
+    }
+    groups[id].el.remove();
+    delete groups[id];
+    renderMinimap();
+    saveState();
+  }
 
   let saveTimeout = null;
   function saveState() {
@@ -420,6 +487,7 @@
     el.innerText = textToUse !== undefined ? textToUse : 'Text';
     
     el.addEventListener('mousedown', (e) => {
+      selectElement(id, 'node');
       if (e.button === 2) {
         e.stopPropagation();
         drawingEdgeSource = id;
@@ -460,16 +528,7 @@
     
     el.addEventListener('blur', () => {
       if (el.innerText.trim() === '') {
-        delete nodes[id];
-        el.remove();
-        for (let i = edges.length - 1; i >= 0; i--) {
-          if (edges[i].source === id || edges[i].target === id) {
-            edges.splice(i, 1);
-          }
-        }
-        renderEdges();
-        renderMinimap();
-        saveState();
+        deleteNode(id);
       }
     });
     
@@ -492,6 +551,7 @@
     el.className = 'group-box';
     
     el.addEventListener('mousedown', (e) => {
+      selectElement(id, 'group');
       if (e.button === 0 && !e.target.closest('.node')) {
         e.stopPropagation();
         draggingGroup = id;
@@ -516,6 +576,29 @@
     if (e.code === 'Space' && document.activeElement.tagName !== 'DIV') {
       isSpacePressed = true;
       document.body.style.cursor = 'grab';
+    }
+
+    if (e.key === 'Delete' || e.key === 'Backspace') {
+      if (document.activeElement && document.activeElement.classList.contains('node')) {
+        return;
+      }
+      
+      if (selectedElementId) {
+        if (selectedElementType === 'node') {
+          deleteNode(selectedElementId);
+        } else if (selectedElementType === 'group') {
+          const g = groups[selectedElementId];
+          const children = Object.values(nodes).filter(n => 
+            n.x >= g.x && n.x <= g.x + g.width && n.y >= g.y && n.y <= g.y + g.height
+          );
+          let shouldDeleteChildren = false;
+          if (children.length > 0) {
+            shouldDeleteChildren = window.confirm(`This group contains ${children.length} node(s). Do you want to delete them as well?`);
+          }
+          deleteGroup(selectedElementId, shouldDeleteChildren);
+        }
+        clearSelection();
+      }
     }
   });
 
@@ -542,6 +625,7 @@
     }
 
     if (e.button === 0 && !e.target.closest('.node') && !e.target.closest('.group-box')) {
+      clearSelection();
       const coords = getCanvasCoords(e.clientX, e.clientY);
       drawingGroupStart = coords;
       isDraggingBackground = true;
