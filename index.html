@@ -192,6 +192,23 @@
   #toolbar button:hover {
     background: rgba(255, 255, 255, 0.12);
   }
+
+  #snap-toggle {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-family: 'Outfit', sans-serif;
+    font-size: 14px;
+    font-weight: 500;
+    color: rgba(255, 255, 255, 0.9);
+    background: rgba(0, 0, 0, 0.6);
+    backdrop-filter: blur(8px);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    border-radius: 8px;
+    padding: 8px 16px;
+    cursor: pointer;
+    box-shadow: 0 4px 20px rgba(0, 0, 0, 0.3);
+  }
 </style>
 </head>
 <body>
@@ -211,6 +228,9 @@
   <button id="save-btn" title="Save drawing to a JSON file">Save</button>
   <button id="load-btn" title="Load drawing from a JSON file">Load</button>
   <input type="file" id="load-input" accept="application/json" hidden>
+  <label id="snap-toggle" title="Hold Shift while dragging to temporarily invert this">
+    <input type="checkbox" id="snap-checkbox"> Snap to grid
+  </label>
 </div>
 
 <canvas id="minimap" width="150" height="100"></canvas>
@@ -219,8 +239,10 @@
   <b>Double click</b> to add text<br>
   <b>Right click + drag</b> to connect<br>
   <b>Drag on background</b> to group<br>
-  <b>Space + drag / Mid-click</b> to pan<br>
-  <b>Delete / Backspace</b> to delete
+  <b>Space + drag / Mid-click / Trackpad swipe</b> to pan<br>
+  <b>Delete / Backspace</b> to delete<br>
+  <b>Shift</b> while dragging inverts snap, <b>Alt</b> half-snaps<br>
+  <b>Cmd/Ctrl+C / V</b> to copy/paste a node
 </div>
 
 <script>
@@ -235,6 +257,35 @@
 
   const colors = ['#ffb3ba', '#ffdfba', '#ffffba', '#baffc9', '#bae1ff', '#e8baff'];
   let colorIndex = 0;
+
+  const GRID_SIZE = 24;
+  const snapCheckbox = document.getElementById('snap-checkbox');
+  let snapEnabled = snapCheckbox.checked;
+  let isShiftPressed = false;
+  let isAltPressed = false;
+
+  function shouldSnap() {
+    return isShiftPressed ? !snapEnabled : snapEnabled;
+  }
+
+  // The background dots sit at the center of each GRID_SIZE cell (CSS radial-gradient
+  // defaults to centering within its tile), i.e. at GRID_SIZE/2 mod GRID_SIZE — not at 0.
+  function snapValue(v, phase) {
+    const size = isAltPressed ? GRID_SIZE / 2 : GRID_SIZE;
+    // A half-grid step is exactly half of GRID_SIZE, so shifting by a whole GRID_SIZE
+    // phase changes nothing at that resolution — every half-step already covers both
+    // the dots and the midpoints between them.
+    const effectivePhase = isAltPressed ? 0 : phase;
+    return Math.round((v - effectivePhase) / size) * size + effectivePhase;
+  }
+
+  function snapPosition(v) {
+    return snapValue(v, GRID_SIZE / 2);
+  }
+
+  function snapExtent(v) {
+    return snapValue(v, 0);
+  }
 
   let panX = 0;
   let panY = 0;
@@ -255,6 +306,7 @@
   let groupDragNodes = [];
   let groupDragSubGroups = [];
   let groupDragStart = { x: 0, y: 0 };
+  let groupDragOrigin = { x: 0, y: 0 };
   
   let drawingEdgeSource = null;
   
@@ -269,6 +321,14 @@
 
   let selectedElementId = null;
   let selectedElementType = null;
+
+  let clipboardNode = null;
+  let pasteOffsetCount = 0;
+
+  let resizingElId = null;
+  let resizingElType = null;
+  let resizeStart = { x: 0, y: 0 };
+  let resizeOrigin = { width: 0, height: 0 };
   
   function selectElement(id, type) {
     clearSelection();
@@ -336,8 +396,8 @@
       id: n.id,
       x: n.x,
       y: n.y,
-      width: n.width,
-      height: n.height,
+      width: n.resized ? n.width : undefined,
+      height: n.resized ? n.height : undefined,
       text: n.el.innerText,
       color: n.el.style.backgroundColor
     }));
@@ -356,7 +416,8 @@
       groupIdCounter,
       colorIndex,
       panX,
-      panY
+      panY,
+      snapEnabled
     };
   }
 
@@ -381,6 +442,8 @@
     colorIndex = state.colorIndex || 0;
     panX = state.panX || 0;
     panY = state.panY || 0;
+    snapEnabled = state.snapEnabled || false;
+    snapCheckbox.checked = snapEnabled;
     if (state.groups) state.groups.forEach(g => createGroup(g.x, g.y, g.width, g.height, g.id));
     if (state.nodes) state.nodes.forEach(n => createNode(n.x, n.y, n.id, n.text, n.color, n.width, n.height));
     if (state.edges) {
@@ -656,9 +719,16 @@
     el.addEventListener('mousedown', (e) => {
       selectElement(id, 'node');
       if (e.offsetX >= el.offsetWidth - 16 && e.offsetY >= el.offsetHeight - 16) {
-        return; 
+        e.preventDefault(); // cancel native CSS resize so we can drive it ourselves with live snapping
+        e.stopPropagation();
+        resizingElId = id;
+        resizingElType = 'node';
+        resizeStart = getCanvasCoords(e.clientX, e.clientY);
+        resizeOrigin = { width: el.offsetWidth, height: el.offsetHeight };
+        nodes[id].resized = true;
+        return;
       }
-      
+
       if (e.button === 2) {
         e.stopPropagation();
         drawingEdgeSource = id;
@@ -708,7 +778,9 @@
     });
     
     nodesLayer.appendChild(el);
-    nodes[id] = { id, x, y, el };
+    // Only nodes the user has actually dragged the resize handle on get a fixed size;
+    // otherwise they keep auto-fitting their text (both now and after a reload).
+    nodes[id] = { id, x, y, el, resized: widthToUse !== undefined && heightToUse !== undefined };
     
     if (!idToUse) {
       setTimeout(() => {
@@ -730,13 +802,20 @@
     el.addEventListener('mousedown', (e) => {
       selectElement(id, 'group');
       if (e.offsetX >= el.offsetWidth - 16 && e.offsetY >= el.offsetHeight - 16) {
-        return; 
+        e.preventDefault(); // cancel native CSS resize so we can drive it ourselves with live snapping
+        e.stopPropagation();
+        resizingElId = id;
+        resizingElType = 'group';
+        resizeStart = getCanvasCoords(e.clientX, e.clientY);
+        resizeOrigin = { width: el.offsetWidth, height: el.offsetHeight };
+        return;
       }
       if (e.button === 0 && !e.target.closest('.node')) {
         e.stopPropagation();
         draggingGroup = id;
         groupDragStart = getCanvasCoords(e.clientX, e.clientY);
-        
+        groupDragOrigin = { x: groups[id].x, y: groups[id].y };
+
         const g = groups[id];
         groupDragNodes = Object.values(nodes).filter(n => {
           const nw = n.width || n.el.offsetWidth || 0;
@@ -764,11 +843,52 @@
       document.body.style.cursor = 'grab';
     }
 
+    if (e.key === 'Shift') isShiftPressed = true;
+    if (e.key === 'Alt') isAltPressed = true;
+
+    const isEditingNodeText = document.activeElement && document.activeElement.classList.contains('node');
+
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'c' && !isEditingNodeText) {
+      if (selectedElementType === 'node' && nodes[selectedElementId]) {
+        const n = nodes[selectedElementId];
+        clipboardNode = {
+          text: n.el.innerText,
+          color: n.el.style.backgroundColor,
+          width: n.width,
+          height: n.height,
+          x: n.x,
+          y: n.y
+        };
+        pasteOffsetCount = 0;
+      }
+      return;
+    }
+
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'v' && !isEditingNodeText) {
+      if (clipboardNode) {
+        e.preventDefault();
+        pasteOffsetCount++;
+        const newId = 'node_' + (nodeIdCounter++);
+        createNode(
+          clipboardNode.x + GRID_SIZE * pasteOffsetCount,
+          clipboardNode.y + GRID_SIZE * pasteOffsetCount,
+          newId,
+          clipboardNode.text,
+          clipboardNode.color,
+          clipboardNode.width,
+          clipboardNode.height
+        );
+        selectElement(newId, 'node');
+      }
+      return;
+    }
+
     if (e.key === 'Delete' || e.key === 'Backspace') {
       if (document.activeElement && document.activeElement.classList.contains('node')) {
         return;
       }
-      
+      e.preventDefault(); // Backspace with no editable field focused otherwise navigates back
+
       if (selectedElementId) {
         if (selectedElementType === 'node') {
           deleteNode(selectedElementId);
@@ -795,6 +915,17 @@
       isSpacePressed = false;
       document.body.style.cursor = '';
     }
+    if (e.key === 'Shift') isShiftPressed = false;
+    if (e.key === 'Alt') isAltPressed = false;
+  });
+
+  window.addEventListener('blur', () => {
+    isShiftPressed = false;
+    isAltPressed = false;
+  });
+
+  snapCheckbox.addEventListener('change', () => {
+    snapEnabled = snapCheckbox.checked;
   });
 
   window.addEventListener('dblclick', (e) => {
@@ -804,6 +935,9 @@
   });
 
   window.addEventListener('mousedown', (e) => {
+    isShiftPressed = e.shiftKey;
+    isAltPressed = e.altKey;
+
     if (isSpacePressed || e.button === 1) { // Middle click or Space
       e.preventDefault();
       isPanning = true;
@@ -821,6 +955,12 @@
   });
 
   window.addEventListener('mousemove', (e) => {
+    // Resync from the event's live modifier state: a keyup can be swallowed by the OS
+    // (e.g. Option-key system shortcuts on macOS) without a keyup or blur ever reaching
+    // us, which would otherwise leave isShiftPressed/isAltPressed stuck true forever.
+    isShiftPressed = e.shiftKey;
+    isAltPressed = e.altKey;
+
     if (isPanning) {
       const dx = e.clientX - panStart.x;
       const dy = e.clientY - panStart.y;
@@ -835,7 +975,13 @@
     const coords = getCanvasCoords(e.clientX, e.clientY);
 
     if (draggingNode) {
-      updateNodePos(draggingNode, coords.x - dragOffset.x, coords.y - dragOffset.y);
+      let x = coords.x - dragOffset.x;
+      let y = coords.y - dragOffset.y;
+      if (shouldSnap()) {
+        x = snapPosition(x);
+        y = snapPosition(y);
+      }
+      updateNodePos(draggingNode, x, y);
     } else if (drawingEdgeSource) {
       const source = nodes[drawingEdgeSource];
       const sw = source.width || source.el.offsetWidth || 0;
@@ -855,40 +1001,55 @@
       const h = Math.abs(coords.y - drawingGroupStart.y);
       updateGroupPos(drawingGroup, x, y, w, h);
     } else if (draggingGroup) {
-      const dx = coords.x - groupDragStart.x;
-      const dy = coords.y - groupDragStart.y;
-      
-      const g = groups[draggingGroup];
-      updateGroupPos(draggingGroup, g.x + dx, g.y + dy);
-      
+      const totalDx = coords.x - groupDragStart.x;
+      const totalDy = coords.y - groupDragStart.y;
+
+      let targetX = groupDragOrigin.x + totalDx;
+      let targetY = groupDragOrigin.y + totalDy;
+      if (shouldSnap()) {
+        targetX = snapPosition(targetX);
+        targetY = snapPosition(targetY);
+      }
+      const effectiveDx = targetX - groupDragOrigin.x;
+      const effectiveDy = targetY - groupDragOrigin.y;
+
+      updateGroupPos(draggingGroup, targetX, targetY);
+
       groupDragNodes.forEach(n => {
-        updateNodePos(n.id, n.startX + dx, n.startY + dy);
+        updateNodePos(n.id, n.startX + effectiveDx, n.startY + effectiveDy);
       });
-      
+
       groupDragSubGroups.forEach(sub => {
-        updateGroupPos(sub.id, sub.startX + dx, sub.startY + dy, groups[sub.id].width, groups[sub.id].height);
+        updateGroupPos(sub.id, sub.startX + effectiveDx, sub.startY + effectiveDy, groups[sub.id].width, groups[sub.id].height);
       });
-      
-      groupDragStart = { x: coords.x, y: coords.y };
-      groupDragNodes.forEach(n => {
-        n.startX = nodes[n.id].x;
-        n.startY = nodes[n.id].y;
-      });
-      groupDragSubGroups.forEach(sub => {
-        sub.startX = groups[sub.id].x;
-        sub.startY = groups[sub.id].y;
-      });
+    } else if (resizingElId) {
+      let w = resizeOrigin.width + (coords.x - resizeStart.x);
+      let h = resizeOrigin.height + (coords.y - resizeStart.y);
+      if (shouldSnap()) {
+        w = snapExtent(w);
+        h = snapExtent(h);
+      }
+      const el = resizingElType === 'node' ? nodes[resizingElId] && nodes[resizingElId].el
+        : resizingElType === 'group' ? groups[resizingElId] && groups[resizingElId].el
+        : null;
+      if (el) {
+        el.style.width = w + 'px';
+        el.style.height = h + 'px';
+      }
     }
   });
 
   window.addEventListener('mouseup', (e) => {
+    resizingElId = null;
+    resizingElType = null;
+
     if (isPanning) {
       isPanning = false;
       if (isSpacePressed) document.body.style.cursor = 'grab';
       else document.body.style.cursor = '';
       return;
     }
-    
+
     isDraggingBackground = false;
 
     draggingNode = null;
@@ -913,6 +1074,8 @@
   });
   
   window.addEventListener('mouseleave', () => {
+    resizingElId = null;
+    resizingElType = null;
     isPanning = false;
     isDraggingBackground = false;
     draggingNode = null;
@@ -921,7 +1084,16 @@
     draggingGroup = null;
     clearTempEdge();
   });
-  
+
+  window.addEventListener('wheel', (e) => {
+    if (e.ctrlKey) return; // reserve pinch-zoom gesture (browsers report it as ctrl+wheel)
+    e.preventDefault();
+    panX -= e.deltaX;
+    panY -= e.deltaY;
+    updateCanvasTransform();
+    saveState();
+  }, { passive: false });
+
   document.getElementById('save-btn').addEventListener('click', saveToFile);
   document.getElementById('load-btn').addEventListener('click', () => {
     document.getElementById('load-input').click();
